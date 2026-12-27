@@ -87,9 +87,29 @@ jobs:
           cp ci_config/.config out/.config
           make CC="clang" LLVM=1 LLVM_IAS=1 O=out olddefconfig
 
+          # 编译前预检 magiskboot 是否兼容当前 runner CPU（约1-2秒），选可用版本写入 MB_BIN
+          ROOT_DIR="$PWD"
+          PICKED=""
+          for CAND in "$ROOT_DIR/magiskboot" "$ROOT_DIR/magiskboot_28_1" "$ROOT_DIR/magiskboot_27_0"; do
+            rm -rf .mb_pretest && mkdir -p .mb_pretest
+            if (cd .mb_pretest && "$CAND" unpack "$ROOT_DIR/boot.img" >/dev/null 2>&1); then
+              echo "Pre-test passed: $CAND"
+              PICKED="$CAND"
+              break
+            else
+              echo "Pre-test failed for $CAND (rc=$?), trying next fallback"
+            fi
+          done
+          rm -rf .mb_pretest
+          if [[ -z "$PICKED" ]]; then
+            echo "No working magiskboot found on this runner, abort before compiling"
+            exit 1
+          fi
+          echo "MB_BIN=$PICKED" >> "$GITHUB_ENV"
+
       - name: Kernel compile
         run: |
-          make CC="clang" LLVM=1 LLVM_IAS=1 O=out CFLAGS_KERNEL="-Wno-unused-function" -j2
+          make CC="clang" LLVM=1 LLVM_IAS=1 O=out CFLAGS_KERNEL="-Wno-unused-function" -j4
 
       - name: Repack boot.img, same as your local steps
         run: |
@@ -111,7 +131,9 @@ jobs:
             return 0
           }
 
-          if do_repack "./magiskboot"; then
+          if [[ -n "${MB_BIN:-}" ]] && do_repack "$MB_BIN"; then
+            echo "Repack succeeded with pre-verified $MB_BIN"
+          elif do_repack "./magiskboot"; then
             echo "Repack succeeded with Magisk 31.1"
           elif do_repack "./magiskboot_28_1"; then
             echo "Repack succeeded with fallback Magisk 28.1"
