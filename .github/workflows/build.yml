@@ -44,12 +44,10 @@ jobs:
           chmod +x magiskboot
           echo "magiskboot extracted OK"
 
-      - name: Download & verify boot.img
+      - name: Verify bundled boot.img
         run: |
-          BOOT_IMG_URL="https://mirrors.ustc.edu.cn/lineageos/full/lemonades/20261225/boot.img"
           EXPECTED_SHA256="10670e1b5b3e6459af66fc658ec40b99f4e001a27683b4a39887fe030a3651c8"
 
-          wget -O boot.img "${BOOT_IMG_URL}"
           ACTUAL=$(sha256sum boot.img | awk '{print $1}')
           if [[ "$ACTUAL" != "$EXPECTED_SHA256" ]]; then
             echo "SHA256 check failed, boot.img is not trusted"
