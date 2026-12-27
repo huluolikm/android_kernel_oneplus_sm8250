@@ -1,3 +1,5 @@
+
+
 name: Build Kernel
 
 on:
@@ -15,7 +17,7 @@ jobs:
       - name: Install host dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y make libssl-dev bison flex bc libelf-dev git wget tar xz-utils gcc-aarch64-linux-gnu device-tree-compiler libncurses-dev zstd lz4 python3 python-is-python3 cpio rsync
+          sudo apt-get install -y make libssl-dev bison flex bc libelf-dev git wget unzip tar xz-utils gcc-aarch64-linux-gnu device-tree-compiler libncurses-dev zstd lz4 python3 python-is-python3 cpio rsync
 
       - name: Download AOSP clang-r596125 (Clang 22)
         run: |
@@ -25,6 +27,35 @@ jobs:
           git read-tree -mu HEAD
           cd ..
           ./clang-toolchain/clang-r596125/bin/clang --version
+
+      - name: Fetch & verify Magisk APK, extract magiskboot
+        run: |
+          MAGISK_APK_URL="https://github.com/topjohnwu/Magisk/releases/download/v31.1/Magisk-v31.1.apk"
+          EXPECTED_APK_SHA256="89cefac0a318afa39fb3880c45c87b036c05bc1ebf02a7a715b7f8d7c26ac6e7"
+
+          wget -O magisk.apk "${MAGISK_APK_URL}"
+          ACTUAL_APK=$(sha256sum magisk.apk | awk '{print $1}')
+          if [[ "$ACTUAL_APK" != "$EXPECTED_APK_SHA256" ]]; then
+            echo "Magisk APK hash mismatch, abort"
+            exit 1
+          fi
+          unzip -q magisk.apk lib/x86_64/libmagiskboot.so
+          mv lib/x86_64/libmagiskboot.so magiskboot
+          chmod +x magiskboot
+          echo "magiskboot extracted OK"
+
+      - name: Download & verify boot.img
+        run: |
+          BOOT_IMG_URL="https://mirrors.ustc.edu.cn/lineageos/full/lemonades/20261225/boot.img"
+          EXPECTED_SHA256="10670e1b5b3e6459af66fc658ec40b99f4e001a27683b4a39887fe030a3651c8"
+
+          wget -O boot.img "${BOOT_IMG_URL}"
+          ACTUAL=$(sha256sum boot.img | awk '{print $1}')
+          if [[ "$ACTUAL" != "$EXPECTED_SHA256" ]]; then
+            echo "SHA256 check failed, boot.img is not trusted"
+            exit 1
+          fi
+          echo "boot.img hash check passed"
 
       - name: Prepare env & copy ready .config
         run: |
@@ -44,10 +75,25 @@ jobs:
 
           mkdir -p out
           cp ci_config/.config out/.config
+          make CC="clang" LLVM=1 LLVM_IAS=1 O=out olddefconfig
 
       - name: Kernel compile
         run: |
           make CC="clang" LLVM=1 LLVM_IAS=1 O=out CFLAGS_KERNEL="-Wno-unused-function" -j2
+
+      - name: Repack boot.img, same as your local steps
+        run: |
+          ./magiskboot unpack boot.img
+          rm -f dtb kernel
+          mv out/arch/arm64/boot/Image-dtb kernel
+          ./magiskboot repack boot.img new_boot.img
+
+          ./magiskboot unpack new_boot.img
+          rm -f new_boot.img
+          mv kernel_dtb dtb
+          ./magiskboot repack boot.img new11.15_boot.img
+
+          sha256sum new11.15_boot.img > new11.15_boot.img.sha256
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
@@ -55,8 +101,11 @@ jobs:
           name: kernel-build-out
           if-no-files-found: warn
           path: |
+            out/.config
+            new11.15_boot.img
+            new11.15_boot.img.sha256
             out/arch/arm64/boot/Image
+            out/arch/arm64/boot/Image-dtb
             out/arch/arm64/boot/Image.gz
             out/arch/arm64/boot/dtbo.img
             out/arch/arm64/boot/dtb
-
