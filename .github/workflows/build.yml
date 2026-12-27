@@ -30,19 +30,31 @@ jobs:
 
       - name: Fetch & verify Magisk APK, extract magiskboot
         run: |
-          MAGISK_APK_URL="https://github.com/topjohnwu/Magisk/releases/download/v31.1/Magisk-v31.1.apk"
-          EXPECTED_APK_SHA256="89cefac0a318afa39fb3880c45c87b036c05bc1ebf02a7a715b7f8d7c26ac6e7"
+          fetch_mb() {
+            local VER="$1"
+            local EXPECTED_APK_SHA256="$2"
+            local OUT_BIN="$3"
+            local TMP_APK="magisk-${VER}.apk"
+            local TMP_DIR="mb_extract_${VER}"
 
-          wget -O magisk.apk "${MAGISK_APK_URL}"
-          ACTUAL_APK=$(sha256sum magisk.apk | awk '{print $1}')
-          if [[ "$ACTUAL_APK" != "$EXPECTED_APK_SHA256" ]]; then
-            echo "Magisk APK hash mismatch, abort"
-            exit 1
-          fi
-          unzip -q magisk.apk lib/x86_64/libmagiskboot.so
-          mv lib/x86_64/libmagiskboot.so magiskboot
-          chmod +x magiskboot
-          echo "magiskboot extracted OK"
+            wget -q -O "${TMP_APK}" "https://github.com/topjohnwu/Magisk/releases/download/v${VER}/Magisk-v${VER}.apk"
+            local ACTUAL_APK
+            ACTUAL_APK=$(sha256sum "${TMP_APK}" | awk '{print $1}')
+            if [[ "$ACTUAL_APK" != "$EXPECTED_APK_SHA256" ]]; then
+              echo "Magisk v${VER} APK hash mismatch, abort"
+              exit 1
+            fi
+            mkdir -p "${TMP_DIR}"
+            unzip -q "${TMP_APK}" lib/x86_64/libmagiskboot.so -d "${TMP_DIR}"
+            cp "${TMP_DIR}/lib/x86_64/libmagiskboot.so" "${OUT_BIN}"
+            chmod +x "${OUT_BIN}"
+            echo "magiskboot v${VER} extracted & verified OK"
+          }
+
+          fetch_mb "31.1" "89cefac0a318afa39fb3880c45c87b036c05bc1ebf02a7a715b7f8d7c26ac6e7" "magiskboot"
+          # 预置备用版本（同样强校验 SHA256），防止特定 runner CPU 触发 magiskboot SIGILL(132)
+          fetch_mb "28.1" "8bfd3346b3da5814f82eff6f1b1b5fedd0ad585f39a25709b23eb54aac45691d" "magiskboot_28_1"
+          fetch_mb "27.0" "f511bd33d3242911d05b0939f910a3133ef2ba0e0ff1e098128f9f3cd0c16610" "magiskboot_27_0"
 
       - name: Verify bundled boot.img
         run: |
@@ -81,15 +93,34 @@ jobs:
 
       - name: Repack boot.img, same as your local steps
         run: |
-          ./magiskboot unpack boot.img
-          rm -f dtb kernel
-          mv out/arch/arm64/boot/Image-dtb kernel
-          ./magiskboot repack boot.img new_boot.img
+          do_repack() {
+            local MB="$1"
+            echo "=== Trying $MB ==="
+            # 清理上一次尝试可能留下的中间文件
+            rm -f dtb kernel kernel_dtb ramdisk.cpio new_boot.img
 
-          ./magiskboot unpack new_boot.img
-          rm -f new_boot.img
-          mv kernel_dtb dtb
-          ./magiskboot repack boot.img new11.15_boot.img
+            "$MB" unpack boot.img || return 1
+            rm -f dtb kernel
+            mv out/arch/arm64/boot/Image-dtb kernel
+            "$MB" repack boot.img new_boot.img || return 1
+
+            "$MB" unpack new_boot.img || return 1
+            rm -f new_boot.img
+            mv kernel_dtb dtb
+            "$MB" repack boot.img new11.15_boot.img || return 1
+            return 0
+          }
+
+          if do_repack "./magiskboot"; then
+            echo "Repack succeeded with Magisk 31.1"
+          elif do_repack "./magiskboot_28_1"; then
+            echo "Repack succeeded with fallback Magisk 28.1"
+          elif do_repack "./magiskboot_27_0"; then
+            echo "Repack succeeded with fallback Magisk 27.0"
+          else
+            echo "All magiskboot versions failed, abort"
+            exit 1
+          fi
 
           sha256sum new11.15_boot.img > new11.15_boot.img.sha256
 
